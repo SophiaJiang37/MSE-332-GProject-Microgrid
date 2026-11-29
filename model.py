@@ -8,8 +8,8 @@ def build_model(
     objective="cost",
     *,
     cost_limit=None,
-    use_wind=False,
-    use_flex=False,
+    use_wind=True,
+    use_flex=True,
     min_battery_kwh=0,
 ):
     
@@ -32,7 +32,7 @@ def build_model(
 
     base_demand = hourly_data["demand_kW"].to_numpy()
     buy_price = hourly_data["buy_price"].to_numpy()
-    sell_price = hourly_data["sell_price"].to_numpy()
+    sell_price = np.minimum(sell_price, buy_price)
 
     # Each solar scenario has its own hourly profile
     solar_cf = {}
@@ -61,6 +61,7 @@ def build_model(
     turbine_limit = p.MAX_TURBINES if use_wind else 0
     turbines = model.addVar(vtype=GRB.INTEGER, ub=turbine_limit, name="turbines")
 
+    curtail = model.addVars(hours, years, scenarios, name="curtail")
 
     """Operating Decision Variables"""
 
@@ -119,8 +120,16 @@ def build_model(
                 # Supply covers campus demand, battery charging and exports
                 model.addConstr(
                     onsite + grid[t, m, s] + discharge[t, m, s]
-                    >= load + charge[t, m, s] + export[t, m, s]
+                    == load + charge[t, m, s] + export[t, m, s]
                 )
+
+                # Curtailment 
+                model.addConstr(
+                    onsite - curtail[t,m,s] + grid[t,m,s] + discharge[t,m,s]
+                    == load + charge[t,m,s] + export[t,m,s]
+                )
+
+                model.addConstr(curtail[t,m,s] <= onsite)
 
                 # Only on-site generation can be exported
                 model.addConstr(export[t, m, s] <= onsite)
@@ -146,10 +155,13 @@ def build_model(
             # Load moved into each day must equal load moved out of that day
             if use_flex:
                 for day_hours in days.values():
-                    model.addConstr(
-                        gp.quicksum(shift_up[t, m, s] for t in day_hours)
-                        == gp.quicksum(shift_down[t, m, s] for t in day_hours)
-                    )
+                    hrs = sorted(day_hours)
+                    for i, t in enumerate(hrs):
+                        model.addConstr(shift_down[t,m,s] <= p.FLEXIBLE_SHARE * demand[t])
+                        if i == len(hrs) - 1:
+                            model.addConstr(shift_down[t,m,s] == 0)   # can't spill into the next day
+                    # then: load[t] = demand[t] - shift_down[t] + shift_down[t_prev_same_day]
+                    
 
             # Net electricity cost and imported energy for this year and scenario
             annual_cost = gp.quicksum(
@@ -179,8 +191,19 @@ def build_model(
         replacement_cost += (
             p.BATTERY_COST_CAD_PER_KWH * battery / (1 + p.DISCOUNT_RATE) ** year
         )
+    # Salvage value: credit the unused life of the last battery bought,
+    # valued straight-line and discounted from the end of the horizon
+    last_purchase = max([0] + p.REPLACEMENT_YEARS)
+    remaining_life = last_purchase + p.BATTERY_LIFE_YEARS - p.PLANNING_YEARS
+    salvage_value = 0
+    if remaining_life > 0:
+        salvage_value = (
+            p.BATTERY_COST_CAD_PER_KWH * battery
+            * (remaining_life / p.BATTERY_LIFE_YEARS)
+            / (1 + p.DISCOUNT_RATE) ** p.PLANNING_YEARS
+        )
 
-    total_cost = installation_cost + replacement_cost + operating_cost
+    total_cost = installation_cost + replacement_cost - salvage_value  + operating_cost 
 
     # Grid energy and peak objectives must stay within the allowed budget
     if objective != "cost":
