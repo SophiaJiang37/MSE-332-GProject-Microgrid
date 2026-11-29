@@ -1,3 +1,4 @@
+import numpy as np
 import gurobipy as gp
 from gurobipy import GRB
 import parameters as p
@@ -32,6 +33,7 @@ def build_model(
 
     base_demand = hourly_data["demand_kW"].to_numpy()
     buy_price = hourly_data["buy_price"].to_numpy()
+    sell_price = hourly_data["sell_price"].to_numpy()
     sell_price = np.minimum(sell_price, buy_price)
 
     # Each solar scenario has its own hourly profile
