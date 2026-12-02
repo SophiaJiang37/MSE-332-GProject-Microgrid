@@ -1,4 +1,3 @@
-"""Note: Parameters missing are set to NONE right now"""
 
 # Simulation duration setup
 START_YEAR = 2029
@@ -23,6 +22,7 @@ DEMAND_GROWTH = 0.02       # Demand grows by 2% each year
 PV_DEGRADATION = 0.005     # Panel output falls by 0.5% each year
 PANEL_POWER_KW = 0.4       # Rated power of one panel (kW)
 PANEL_COST_CAD = 864       # Cost to buy and install one panel (CAD)
+PANEL_LIFE_YEARS = 30      # Solar Panel lifetime
 MAX_PANELS = 16000         # Maximum number of panels that can be installed
 
 # Battery
@@ -48,14 +48,26 @@ DISCOUNT_RATE = 0.07                       # Annual real discount rate: 7%
 # Wind turbines (excel data provides CF_wind for each hour
 TURBINE_POWER_KW = 15.6       # Rated power of one turbine
 TURBINE_COST_CAD = 164400     # Cost to buy and install one turbine
+TURBINE_LIFE_YEARS = 20       # Service life for salvage value
 MAX_TURBINES = 5
 
 # Demand flexibility
 FLEXIBLE_SHARE = 0.05         # Up to 5% of any hour's demand can move within the same day
 
 # Extra budget allowed when minimizing total grid energy or peak grid power
-# Example: 0.05 allows a total cost up to 5% above the minimum cost
-EXTRA_BUDGET_RATES = [0, 0.05, 0.10, 0.25]
+# EXTRA_BUDGET_RATES = [0, 0.05, 0.10, 0.25]
+
+# Advanced-model stress cases (apply one multiplier per run)
+HIGH_DEMAND_MULTIPLIER = 1.10
+LOW_SOLAR_CF_MULTIPLIER = 0.80
+
+def salvage_per_unit(unit_cost, life_years, installation_year):
+    """Present value of the unused service life at the end of the project."""
+    age = PLANNING_YEARS - installation_year
+    if life_years <= 0 or not 0 <= installation_year <= PLANNING_YEARS:
+        raise ValueError("Check equipment life and installation year")
+    remaining_fraction = max(0, life_years - age) / life_years
+    return unit_cost * remaining_fraction / (1 + DISCOUNT_RATE) ** PLANNING_YEARS
 
 def year_weights(discount_rate):
     """Return the number of years and the cost weight for each modelled year."""
