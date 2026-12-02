@@ -72,7 +72,6 @@ Use the advanced model and compare the same objective across cases. Each command
 | `low-solar` | Multiplies the hourly solar capacity factors in all three solar scenarios by 0.80 |
 
 ```bash
-python run_simulation.py --full --model advanced --objective O1 --scenario normal
 python run_simulation.py --full --model advanced --objective O1 --scenario high-demand
 python run_simulation.py --full --model advanced --objective O1 --scenario low-solar
 ```

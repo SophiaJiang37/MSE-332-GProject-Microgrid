@@ -90,9 +90,12 @@ def export_results(path, model, results, hourly_data, *, objective, scenario,
                 solar = getattr(row, f"solar_cf_{s}") * panel_kw
                 wind = row.CF_wind * turbines * p.TURBINE_POWER_KW if use_wind else 0.0
                 onsite = solar + wind
-                check("1 Meet demand", "kW", adjusted + charge + export - onsite - grid - discharge)
-                check("2 Grid limits", "kW", export - onsite, grid - p.GRID_IMPORT_LIMIT_KW,
-                      export - p.GRID_EXPORT_LIMIT_KW, -grid, -export)
+                curtail = results["curtail"][key].X
+                balance = onsite - curtail + grid + discharge - adjusted - charge - export
+                check("1 Meet demand", "kW", abs(balance))
+                check("2 Grid limits", "kW", export + curtail - onsite,
+                      grid - p.GRID_IMPORT_LIMIT_KW, export - p.GRID_EXPORT_LIMIT_KW,
+                      -grid, -export, -curtail)
                 check("3 Battery limits", "kW", max(charge, discharge) - p.MAX_BATTERY_POWER_KW,
                       max(charge, discharge) - p.BATTERY_C_RATE * battery, -charge, -discharge)
                 check("3 Battery limits", "kWh", soc - battery, -soc)
