@@ -1,5 +1,3 @@
-# MSE-332-GProject-Microgrid
-
 # MSE 332 – University of Waterloo Microgrid Model
 
 This project uses Python and Gurobi to plan a campus microgrid over a 20-year period starting in 2029. The model chooses how many solar panels and wind turbines to install, how much battery storage to build to meet campus demand each hour.
@@ -91,7 +89,7 @@ python run_simulation.py --full --model advanced --objective O1 --min-battery-kw
 
 Replace `100` with the desired minimum in kWh, up to `MAX_BATTERY_KWH` in `parameters.py`. 
 
-#### Command help
+### Command help
 To see all command options, run:
 
 ```bash
