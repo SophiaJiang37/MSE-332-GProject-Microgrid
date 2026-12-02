@@ -8,7 +8,7 @@ def build_model(
     hourly_data,
     objective="cost",
     *,
-    cost_limit=None,
+    # cost_limit=None,
     use_wind=True,
     use_flex=True,
     min_battery_kwh=0,
@@ -19,8 +19,8 @@ def build_model(
     if objective not in ("cost", "grid_energy", "peak"):
         raise ValueError("Choose cost, grid_energy or peak")
 
-    if objective != "cost" and cost_limit is None:
-        raise ValueError("Set cost_limit when minimizing grid energy or peak")
+    # if objective != "cost" and cost_limit is None:
+        # raise ValueError("Set cost_limit when minimizing grid energy or peak")
 
     hours = range(len(hourly_data))
     years = list(p.YEARS_REPRESENTED)
@@ -54,13 +54,15 @@ def build_model(
     """Design Decision Variables"""
 
     # Install equipment once for all years and scenarios
-    panels = model.addVar(vtype=GRB.INTEGER, ub=p.MAX_PANELS, name="panels")
+    panels = model.addVar(vtype=GRB.INTEGER, ub=p.MAX_PANELS, name="panels") # Constraint No.5: Space limits
+    
+    # Constraint No.3: Battery limits
     battery = model.addVar(
         lb=min_battery_kwh, ub=p.MAX_BATTERY_KWH, name="battery_kWh"
     )
 
     # Set turbines to 0 when wind is turned off
-    turbine_limit = p.MAX_TURBINES if use_wind else 0
+    turbine_limit = p.MAX_TURBINES if use_wind else 0 # Constraint No.5: Space limits
     turbines = model.addVar(vtype=GRB.INTEGER, ub=turbine_limit, name="turbines")
 
     curtail = model.addVars(hours, years, scenarios, name="curtail")
@@ -69,8 +71,8 @@ def build_model(
 
     # Each variable is indexed by hour t and modelled year m and solar scenario s
     # Gurobi uses zero as the default lower bound
-    grid = model.addVars(
-        hours, years, scenarios, ub=p.GRID_IMPORT_LIMIT_KW, name="grid"
+    grid = model.addVars( 
+        hours, years, scenarios, ub=p.GRID_IMPORT_LIMIT_KW, name="grid" # Constraint No.2: Grid limits
     )
     export = model.addVars(
         hours, years, scenarios, ub=p.GRID_EXPORT_LIMIT_KW, name="export"
@@ -114,36 +116,28 @@ def build_model(
                 # Up to 5 percent of demand can move into or out of this hour
                 load = demand[t]
                 if use_flex:
-                    shift_limit = p.FLEXIBLE_SHARE * demand[t]
+                    shift_limit = p.FLEXIBLE_SHARE * demand[t] # Constraint No.6: Hourly demand shift limits
                     shift_up[t, m, s].UB = shift_limit
                     shift_down[t, m, s].UB = shift_limit
                     load = load + shift_up[t, m, s] - shift_down[t, m, s]
 
-                # Supply covers campus demand, battery charging and exports
+                # Constraint No.1: Meet demand after curtailment
                 model.addConstr(
-                    onsite + grid[t, m, s] + discharge[t, m, s]
+                    onsite - curtail[t, m, s] + grid[t, m, s] + discharge[t, m, s]
                     == load + charge[t, m, s] + export[t, m, s]
                 )
 
-                # Curtailment 
-                model.addConstr(
-                    onsite - curtail[t,m,s] + grid[t,m,s] + discharge[t,m,s]
-                    == load + charge[t,m,s] + export[t,m,s]
-                )
-
-                model.addConstr(curtail[t,m,s] <= onsite)
-
-                # Only on-site generation can be exported
-                model.addConstr(export[t, m, s] <= onsite)
-
+                # Constraint No.2: Grid limits
+                model.addConstr(export[t, m, s] + curtail[t, m, s] <= onsite)
+                
                 # Battery capacity limits charging power, discharging power and stored energy
                 model.addConstr(charge[t, m, s] <= p.BATTERY_C_RATE * battery)
                 model.addConstr(discharge[t, m, s] <= p.BATTERY_C_RATE * battery)
                 model.addConstr(soc[t, m, s] <= battery)
 
+                # Constraint No.4: Battery state of charge
                 # Link the first hour to the last hour so the battery cycle repeats
                 previous = t - 1 if t > 0 else len(hours) - 1
-
                 # Update stored energy after charging and discharging losses
                 model.addConstr(
                     soc[t, m, s] == soc[previous, m, s]
@@ -151,18 +145,17 @@ def build_model(
                     - discharge[t, m, s] * dt / p.DISCHARGE_EFFICIENCY
                 )
 
+                # Constraint No.8: Peak grid draw for O3
                 if objective == "peak":
                     model.addConstr(grid[t, m, s] <= peak)
 
-            # Load moved into each day must equal load moved out of that day
+            # Constraint No.7: Daily demand shift balance
             if use_flex:
                 for day_hours in days.values():
-                    hrs = sorted(day_hours)
-                    for i, t in enumerate(hrs):
-                        model.addConstr(shift_down[t,m,s] <= p.FLEXIBLE_SHARE * demand[t])
-                        if i == len(hrs) - 1:
-                            model.addConstr(shift_down[t,m,s] == 0)   # can't spill into the next day
-                    # then: load[t] = demand[t] - shift_down[t] + shift_down[t_prev_same_day]
+                    model.addConstr(
+                        gp.quicksum(shift_up[t, m, s] for t in day_hours)
+                        == gp.quicksum(shift_down[t, m, s] for t in day_hours)
+                    )
                     
 
             # Net electricity cost and imported energy for this year and scenario
@@ -188,28 +181,25 @@ def build_model(
     )
 
     # Each battery replacement is discounted from its replacement year
-    replacement_cost = 0
+    replacement_cost = gp.LinExpr()
     for year in p.REPLACEMENT_YEARS:
         replacement_cost += (
             p.BATTERY_COST_CAD_PER_KWH * battery / (1 + p.DISCOUNT_RATE) ** year
         )
-    # Salvage value: credit the unused life of the last battery bought,
-    # valued straight-line and discounted from the end of the horizon
-    last_purchase = max([0] + p.REPLACEMENT_YEARS)
-    remaining_life = last_purchase + p.BATTERY_LIFE_YEARS - p.PLANNING_YEARS
-    salvage_value = 0
-    if remaining_life > 0:
-        salvage_value = (
-            p.BATTERY_COST_CAD_PER_KWH * battery
-            * (remaining_life / p.BATTERY_LIFE_YEARS)
-            / (1 + p.DISCOUNT_RATE) ** p.PLANNING_YEARS
-        )
-
+    # Salvage value: credit the unused life of battery and solar panel
+    last_battery_year = max(p.REPLACEMENT_YEARS, default=0)
+    salvage_value = (
+        p.salvage_per_unit(p.PANEL_COST_CAD, p.PANEL_LIFE_YEARS, 0) * panels
+        + p.salvage_per_unit(
+            p.BATTERY_COST_CAD_PER_KWH, p.BATTERY_LIFE_YEARS, last_battery_year
+        ) * battery
+        + p.salvage_per_unit(p.TURBINE_COST_CAD, p.TURBINE_LIFE_YEARS, 0) * turbines
+    )
     total_cost = installation_cost + replacement_cost - salvage_value  + operating_cost 
 
-    # Grid energy and peak objectives must stay within the allowed budget
-    if objective != "cost":
-        model.addConstr(total_cost <= cost_limit, name="budget")
+    # Grid energy and peak objectives must stay within the allowed budget (decide not to use)
+    # if objective != "cost":
+        # model.addConstr(total_cost <= cost_limit, name="budget")
 
     if objective == "cost":
         model.setObjective(total_cost, GRB.MINIMIZE)
@@ -223,6 +213,11 @@ def build_model(
     
     # run_simulation.py uses these variables and expressions after solving
     results = {
+        "curtail": curtail,
+        "installation_cost": installation_cost,
+        "replacement_cost": replacement_cost,
+        "operating_cost": operating_cost,
+        "salvage_value": salvage_value,
         "panels": panels,
         "battery": battery,
         "turbines": turbines,
